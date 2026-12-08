@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, Fragment } from 'react';
 import { usePrayerTimes } from './hooks/usePrayerTimes';
 import { useCountdown } from './hooks/useCountdown';
 import { useQuran } from './hooks/useQuran';
@@ -61,6 +61,33 @@ const DEFAULT_ZIKIRLER = [
 ];
 
 const UI_FONT = "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif";
+const MUSHAF_FONT = "'Scheherazade New', 'Traditional Arabic', serif";
+
+const BISMILLAH_TEXT = 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ';
+
+const normalizeArabicWord = (word) =>
+  word
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\uFEFF]/g, '')
+    .replace(/[ٱأإآ]/g, 'ا')
+    .replace(/[ىيی]/g, 'ي')
+    .trim();
+
+const getCleanAyahText = (text, surahNumber, ayahNumber) => {
+  if (!text) return '';
+  if (ayahNumber === 1 && surahNumber !== 1 && surahNumber !== 9) {
+    const words = text.trim().split(/\s+/);
+    if (
+      words.length >= 4 &&
+      normalizeArabicWord(words[0]) === 'بسم' &&
+      normalizeArabicWord(words[1]) === 'الله' &&
+      normalizeArabicWord(words[2]) === 'الرحمن' &&
+      normalizeArabicWord(words[3]) === 'الرحيم'
+    ) {
+      return words.slice(4).join(' ');
+    }
+  }
+  return text;
+};
 
 const READER_THEMES = {
   sepia: {
@@ -130,17 +157,17 @@ function App() {
   const [showMeal, setShowMeal] = useState(false);
   const [showReaderSettings, setShowReaderSettings] = useState(false);
 
-  // Otomatik Tam Sayfa Sığdırma & Pinch-to-Zoom
+  // Otomatik Tam Sayfa Sığdırma & Yazı Boyutu
   const [autoFit, setAutoFit] = useState(true);
-  const [fittedFontSize, setFittedFontSize] = useState(20);
+  const [fittedFontSize, setFittedFontSize] = useState(21);
   const [manualFontSize, setManualFontSize] = useState(() => {
     const saved = Number(localStorage.getItem('quranFontSize'));
-    return saved >= 14 && saved <= 44 ? saved : 26;
+    return saved >= 16 && saved <= 44 ? saved : 28;
   });
 
   const pageContainerRef = useRef(null);
   const pageContentRef = useRef(null);
-  const pinchRef = useRef(null);
+  const swipeStartRef = useRef(null);
 
   const [readerTheme, setReaderTheme] = useState(() => localStorage.getItem('quranReaderTheme') || 'sepia');
 
@@ -165,9 +192,9 @@ function App() {
       const availableHeight = container.clientHeight - 8;
       if (availableHeight <= 0) return;
 
-      let low = 11;
-      let high = 30;
-      let best = 14;
+      let low = 12;
+      let high = 32;
+      let best = 15;
 
       for (let i = 0; i < 8; i++) {
         const mid = (low + high) / 2;
@@ -208,36 +235,37 @@ function App() {
   const handleZoomOut = () => {
     const base = autoFit && !showMeal ? Math.round(fittedFontSize) : manualFontSize;
     setAutoFit(false);
-    setManualFontSize(Math.max(14, base - 2));
+    setManualFontSize(Math.max(16, base - 2));
   };
 
-  const getTouchDistance = (touches) => {
-    const dx = touches[0].clientX - touches[1].clientX;
-    const dy = touches[0].clientY - touches[1].clientY;
-    return Math.hypot(dx, dy);
+  // Mushaf Sayfa Yönü (Sol ok / Sağa kaydırma -> Nas'a doğru | Sağ ok / Sola kaydırma -> Fatiha'ya doğru)
+  const isTowardsFatihaDisabled = activePage <= 1;
+  const isTowardsNasDisabled = activePage >= 604;
+
+  const handleGoTowardsNas = () => !isTowardsNasDisabled && setActivePage((p) => p + 1);
+  const handleGoTowardsFatiha = () => !isTowardsFatihaDisabled && setActivePage((p) => p - 1);
+
+  const handleSwipeStart = (e) => {
+    if (e.touches.length !== 1) return;
+    swipeStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
   };
 
-  const handlePinchStart = (e) => {
-    if (e.touches.length === 2) {
-      pinchRef.current = {
-        distance: getTouchDistance(e.touches),
-        startSize: currentFontSize,
-      };
+  const handleSwipeEnd = (e) => {
+    if (!swipeStartRef.current || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - swipeStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - swipeStartRef.current.y;
+    swipeStartRef.current = null;
+
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx > 0) {
+        handleGoTowardsNas();
+      } else {
+        handleGoTowardsFatiha();
+      }
     }
-  };
-
-  const handlePinchMove = (e) => {
-    if (e.touches.length === 2 && pinchRef.current) {
-      const newDist = getTouchDistance(e.touches);
-      const scale = newDist / pinchRef.current.distance;
-      const nextSize = Math.min(44, Math.max(14, Math.round(pinchRef.current.startSize * scale)));
-      setAutoFit(false);
-      setManualFontSize(nextSize);
-    }
-  };
-
-  const handlePinchEnd = () => {
-    pinchRef.current = null;
   };
 
   // Ayraçlar
@@ -283,6 +311,7 @@ function App() {
   }, [activeZikirId]);
 
   const [showZikirList, setShowZikirList] = useState(false);
+  const [isZikirExpanded, setIsZikirExpanded] = useState(false);
   const [openMenuZikirId, setOpenMenuZikirId] = useState(null);
   const [showAddZikirModal, setShowAddZikirModal] = useState(false);
   const [newZikirName, setNewZikirName] = useState('');
@@ -292,7 +321,10 @@ function App() {
   const activeZikir = zikirler.find((z) => z.id === activeZikirId) || zikirler[0];
   const isZikirComplete = activeZikir.count >= activeZikir.target;
 
-  const radius = 114;
+  // Normal vs Büyütülmüş (Tam Ekran) Zikir Halkası Ölçüleri
+  const radius = isZikirExpanded ? 136 : 108;
+  const svgSize = isZikirExpanded ? 312 : 254;
+  const center = svgSize / 2;
   const circumference = 2 * Math.PI * radius;
   const percentage = Math.min((activeZikir.count / activeZikir.target) * 100, 100);
   const offset = circumference - (percentage / 100) * circumference;
@@ -302,7 +334,7 @@ function App() {
     const willComplete = activeZikir.count + 1 >= activeZikir.target;
 
     setTapPulse(true);
-    setTimeout(() => setTapPulse(false), 260);
+    setTimeout(() => setTapPulse(false), 240);
 
     if (navigator.vibrate) {
       navigator.vibrate(willComplete ? [40, 60, 100] : 22);
@@ -344,13 +376,6 @@ function App() {
     setZikirler((prev) => prev.map((z) => (z.id === id ? { ...z, count: 0 } : z)));
   };
 
-  // Mushaf Sayfa Yönü (Sol: Nas'a doğru | Sağ: Fatiha'ya doğru)
-  const isTowardsFatihaDisabled = activePage <= 1;
-  const isTowardsNasDisabled = activePage >= 604;
-
-  const handleGoTowardsNas = () => !isTowardsNasDisabled && setActivePage((p) => p + 1);
-  const handleGoTowardsFatiha = () => !isTowardsFatihaDisabled && setActivePage((p) => p - 1);
-
   const currentSurahName = ayahs?.[0]?.surahNumber
     ? `${turkceSureIsimleri[ayahs[0].surahNumber - 1]} Suresi`
     : `Sayfa ${activePage}`;
@@ -385,7 +410,7 @@ function App() {
     isaretler: 'İşaretlerim',
   };
 
-  // 1. TAM EKRAN MUSHAF OKUMA EKRANI (Safe Area Uyumlu)
+  // 1. TAM EKRAN MUSHAF OKUMA EKRANI (Bilgisayar Hatlı, Düzgün Besmeleli & Swipe Destekli)
   if (activeTab === 'kuran' && activePage !== null) {
     return (
       <div
@@ -482,9 +507,8 @@ function App() {
           </div>
 
           <div
-            onTouchStart={handlePinchStart}
-            onTouchMove={handlePinchMove}
-            onTouchEnd={handlePinchEnd}
+            onTouchStart={handleSwipeStart}
+            onTouchEnd={handleSwipeEnd}
             className={`relative flex-1 min-h-0 border-2 p-[3px] rounded-sm flex flex-col overflow-hidden ${theme.frameOuter}`}
           >
             <div
@@ -499,63 +523,103 @@ function App() {
                 </div>
               ) : !showMeal ? (
                 <div
+                  key={activePage}
                   ref={pageContentRef}
                   className="text-justify w-full"
                   dir="rtl"
                   style={{
-                    fontFamily: "'Amiri', 'Traditional Arabic', serif",
+                    fontFamily: MUSHAF_FONT,
                     fontSize: `${currentFontSize}px`,
-                    lineHeight: 1.95,
+                    lineHeight: 1.88,
                   }}
                 >
                   {ayahs.map((ayah, i) => {
-                    const isNewSurah = i === 0 ? ayah.number === 1 : ayah.surahNumber !== ayahs[i - 1].surahNumber;
+                    const isNewSurah = ayah.number === 1;
+                    const isFatihaBismillah = ayah.surahNumber === 1 && ayah.number === 1;
+                    const showBismillah = isNewSurah && ayah.surahNumber !== 1 && ayah.surahNumber !== 9;
                     const isSajdah = SAJDAH_AYAHS.has(`${ayah.surahNumber}:${ayah.number}`);
+                    const cleanTextAr = getCleanAyahText(ayah.textAr, ayah.surahNumber, ayah.number);
 
                     return (
-                      <span key={`${ayah.surahNumber}-${ayah.number}-${i}`}>
+                      <Fragment key={`${ayah.surahNumber}-${ayah.number}-${i}`}>
                         {isNewSurah && (
-                          <div className="w-full flex justify-center my-[0.35em]" dir="ltr">
-                            <span className={`px-4 py-[0.15em] rounded-full text-[0.58em] font-sans font-bold border leading-tight ${theme.panelBg}`}>
+                          <div className="w-full flex flex-col items-center my-[0.4em]" dir="ltr">
+                            <span className={`px-4 py-[0.15em] rounded-full text-[0.55em] font-sans font-bold border leading-tight ${theme.panelBg}`}>
                               {turkceSureIsimleri[ayah.surahNumber - 1]} Suresi
                             </span>
+                            {showBismillah && (
+                              <div
+                                dir="rtl"
+                                className={`w-full text-center mt-[0.3em] mb-[0.15em] ${theme.arabic}`}
+                                style={{ fontFamily: MUSHAF_FONT }}
+                              >
+                                {BISMILLAH_TEXT}
+                              </div>
+                            )}
                           </div>
                         )}
-                        <span className={`inline ${theme.arabic}`}>
-                          {ayah.textAr}
-                          <span
-                            className={`inline-flex items-center justify-center w-[1.15em] h-[1.15em] rounded-full text-[0.52em] font-sans font-bold mx-[0.2em] align-middle leading-none ${theme.ayahBadge}`}
-                          >
-                            {ayah.number}
-                          </span>
-                          {isSajdah && (
+
+                        {isFatihaBismillah ? (
+                          <div dir="rtl" className={`w-full text-center mb-[0.2em] ${theme.arabic}`}>
+                            {BISMILLAH_TEXT}
                             <span
-                              title="Tilavet Secdesi Ayeti"
-                              dir="ltr"
-                              className={`inline-flex items-center gap-0.5 px-[0.35em] py-[0.05em] rounded-full text-[0.48em] font-sans font-bold border mx-[0.2em] align-middle leading-tight ${theme.sajdahBadge}`}
+                              className={`inline-flex items-center justify-center w-[1.15em] h-[1.15em] rounded-full text-[0.5em] font-sans font-bold mx-[0.2em] align-middle leading-none ${theme.ayahBadge}`}
                             >
-                              <span>۩</span>
-                              <span>Secde</span>
+                              {ayah.number}
                             </span>
-                          )}
-                        </span>
-                      </span>
+                          </div>
+                        ) : (
+                          <span className={`inline ${theme.arabic}`}>
+                            {cleanTextAr}
+                            <span
+                              className={`inline-flex items-center justify-center w-[1.15em] h-[1.15em] rounded-full text-[0.5em] font-sans font-bold mx-[0.2em] align-middle leading-none ${theme.ayahBadge}`}
+                            >
+                              {ayah.number}
+                            </span>
+                            {isSajdah && (
+                              <span
+                                title="Tilavet Secdesi Ayeti"
+                                dir="ltr"
+                                className={`inline-flex items-center gap-0.5 px-[0.35em] py-[0.05em] rounded-full text-[0.46em] font-sans font-bold border mx-[0.2em] align-middle leading-tight ${theme.sajdahBadge}`}
+                              >
+                                <span>۩</span>
+                                <span>Secde</span>
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </div>
               ) : (
                 <div className="flex flex-col gap-4 py-1">
                   {ayahs.map((ayah, i) => {
-                    const isNewSurah = i === 0 ? ayah.number === 1 : ayah.surahNumber !== ayahs[i - 1].surahNumber;
+                    const isNewSurah = ayah.number === 1;
+                    const showBismillah = isNewSurah && ayah.surahNumber !== 1 && ayah.surahNumber !== 9;
                     const isSajdah = SAJDAH_AYAHS.has(`${ayah.surahNumber}:${ayah.number}`);
+                    const cleanTextAr = getCleanAyahText(ayah.textAr, ayah.surahNumber, ayah.number);
 
                     return (
                       <div key={i} className={`flex flex-col gap-2 border-b pb-4 last:border-0 ${theme.divider}`}>
                         {isNewSurah && (
-                          <div>
-                            <span className={`px-3 py-1 rounded-lg text-[11px] font-bold border ${theme.panelBg}`}>
+                          <div className="flex flex-col items-center gap-2 mb-1">
+                            <span className={`px-3.5 py-1 rounded-full text-[11px] font-bold border ${theme.panelBg}`}>
                               {turkceSureIsimleri[ayah.surahNumber - 1]} Suresi
                             </span>
+                            {showBismillah && (
+                              <p
+                                dir="rtl"
+                                className={`text-center ${theme.arabic}`}
+                                style={{
+                                  fontFamily: MUSHAF_FONT,
+                                  fontSize: `${manualFontSize}px`,
+                                  lineHeight: 1.8,
+                                }}
+                              >
+                                {BISMILLAH_TEXT}
+                              </p>
+                            )}
                           </div>
                         )}
                         <div className="flex justify-end items-start gap-2.5">
@@ -563,12 +627,12 @@ function App() {
                             className={`text-right ${theme.arabic}`}
                             dir="rtl"
                             style={{
-                              fontFamily: "'Amiri', 'Traditional Arabic', serif",
+                              fontFamily: MUSHAF_FONT,
                               fontSize: `${manualFontSize}px`,
-                              lineHeight: 2.05,
+                              lineHeight: 1.95,
                             }}
                           >
-                            {ayah.textAr}
+                            {cleanTextAr}
                           </p>
                           <div className="flex flex-col items-center gap-1 mt-1.5 shrink-0">
                             <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold ${theme.ayahBadge}`}>
@@ -654,7 +718,7 @@ function App() {
     );
   }
 
-  // 2. ZİKİRLER LİSTESİ EKRANI (Safe Area Uyumlu)
+  // 2. ZİKİRLER LİSTESİ EKRANI
   if (activeTab === 'zikir' && showZikirList) {
     return (
       <div
@@ -813,16 +877,122 @@ function App() {
     );
   }
 
+  // 3. TAM EKRAN (GENİŞ) ZİKİRMATİK MODU
+  if (activeTab === 'zikir' && isZikirExpanded) {
+    return (
+      <div
+        className="h-[100dvh] w-full bg-[#0b0b0e] text-zinc-100 flex flex-col items-center justify-between px-4 overflow-hidden"
+        style={{
+          fontFamily: UI_FONT,
+          paddingTop: 'max(1rem, env(safe-area-inset-top))',
+          paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))',
+        }}
+      >
+        <div className="w-full max-w-md h-full flex flex-col items-center justify-between">
+          <header className="w-full flex items-center justify-between h-11 shrink-0">
+            <div className="w-10" />
+            <div className="text-center">
+              <h2 className="text-lg font-bold text-white tracking-tight">{activeZikir.name}</h2>
+              <p className="text-xs text-zinc-400 font-semibold tabular-nums">
+                {activeZikir.count} / {activeZikir.target}
+              </p>
+            </div>
+            <button
+              onClick={() => setIsZikirExpanded(false)}
+              aria-label="Normal Görünüme Dön"
+              className="w-10 h-10 rounded-full bg-[#16161a] border border-white/[0.09] flex items-center justify-center text-zinc-300 hover:text-white active:scale-95 transition-all"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+              </svg>
+            </button>
+          </header>
+
+          <div className="flex-1 flex items-center justify-center w-full">
+            <div className="relative flex items-center justify-center">
+              <div
+                className={`absolute w-[256px] h-[256px] rounded-full pointer-events-none transition-all duration-300 ${
+                  tapPulse
+                    ? 'scale-125 opacity-0 border-2 border-[#FF9500]'
+                    : 'scale-100 opacity-0 border-2 border-transparent'
+                }`}
+              />
+
+              <svg width={svgSize} height={svgSize} className="-rotate-90">
+                <circle
+                  cx={center}
+                  cy={center}
+                  r={radius}
+                  stroke="currentColor"
+                  strokeWidth="10"
+                  fill="transparent"
+                  className="text-white/[0.07]"
+                />
+                <circle
+                  cx={center}
+                  cy={center}
+                  r={radius}
+                  stroke="currentColor"
+                  strokeWidth="10"
+                  fill="transparent"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={offset}
+                  strokeLinecap="round"
+                  className={`transition-all duration-300 ease-out ${
+                    isZikirComplete
+                      ? 'text-[#34C759] drop-shadow-[0_0_16px_rgba(52,199,89,0.45)]'
+                      : 'text-[#FF9500] drop-shadow-[0_0_12px_rgba(255,149,0,0.35)]'
+                  }`}
+                />
+              </svg>
+
+              <button
+                onClick={handleZikirClick}
+                disabled={isZikirComplete}
+                aria-label="Zikir sayacını artır"
+                className={`absolute flex flex-col items-center justify-center w-[238px] h-[238px] rounded-full transition-all duration-150 select-none ${
+                  tapPulse ? 'scale-[0.94]' : 'scale-100'
+                } ${
+                  isZikirComplete
+                    ? 'bg-[#34C759]/15 border border-[#34C759]/40'
+                    : 'bg-[#16161a] border border-white/[0.1] active:scale-95 shadow-2xl'
+                }`}
+              >
+                <span
+                  className={`text-8xl font-bold tracking-tight tabular-nums ${
+                    isZikirComplete ? 'text-[#34C759]' : 'text-white'
+                  }`}
+                >
+                  {activeZikir.count}
+                </span>
+                {isZikirComplete && (
+                  <span className="mt-2 px-3.5 py-1 rounded-full bg-[#34C759]/20 text-xs font-bold text-[#34C759]">
+                    ✓ Tamamlandı
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="h-4 shrink-0" />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
-      className="h-[100dvh] w-full bg-[#0b0b0e] text-zinc-100 flex flex-col items-center justify-between px-4 overflow-hidden selection:bg-white/20"
+      className="h-[100dvh] w-full bg-[#0b0b0e] text-zinc-100 flex flex-col items-center justify-between px-4 overflow-hidden"
       style={{
         fontFamily: UI_FONT,
         paddingTop: 'max(1rem, env(safe-area-inset-top))',
         paddingBottom: 'calc(5.25rem + env(safe-area-inset-bottom))',
       }}
     >
-      {/* 1. VAKİTLER (Altın Oran Dengeli & Safe Area Uyumlu) */}
+      {/* 1. VAKİTLER */}
       {activeTab === 'vakitler' && (
         <main className="w-full max-w-md h-full flex flex-col justify-between gap-3">
           <header className="flex flex-col items-center text-center shrink-0 pt-1">
@@ -895,40 +1065,55 @@ function App() {
         </main>
       )}
 
-      {/* 2. ZİKİRMATİK (Üst Başlık Hizalı, Pil İkonuyla Çakışmaz) */}
+      {/* 2. ZİKİRMATİK */}
       {activeTab === 'zikir' && (
         <main className="w-full max-w-md h-full flex flex-col gap-3">
-          <header className="relative flex items-center justify-center h-11 shrink-0">
+          <header className="relative flex items-center justify-between h-11 shrink-0">
+            <button
+              onClick={() => setIsZikirExpanded(true)}
+              aria-label="Tam Ekran Modu"
+              title="Geniş Mod"
+              className="w-10 h-10 rounded-full bg-[#16161a] border border-white/[0.09] flex items-center justify-center text-zinc-300 hover:text-white active:scale-95 transition-all"
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
+                <path d="M15 3h6v6" />
+                <path d="M9 21H3v-6" />
+                <path d="M21 3l-7 7" />
+                <path d="M3 21l7-7" />
+              </svg>
+            </button>
+
             <h1 className="text-lg font-bold text-white tracking-tight">Zikirmatik</h1>
+
             <button
               onClick={() => setShowZikirList(true)}
-              className="absolute right-0 px-3.5 py-2 rounded-full bg-[#16161a] border border-white/[0.09] text-xs font-semibold text-zinc-200 hover:border-white/30 transition-colors"
+              className="px-3.5 py-2 rounded-full bg-[#16161a] border border-white/[0.09] text-xs font-semibold text-zinc-200 hover:border-white/30 transition-colors"
             >
               Zikirler ({zikirler.length})
             </button>
           </header>
 
-          <section className="flex-1 flex flex-col items-center justify-center rounded-[2.25rem] bg-[#16161a] border border-white/[0.07] px-6 py-6 shadow-xl">
-            <div className="text-center mb-7 px-2">
+          <section className="flex-1 flex flex-col items-center justify-center rounded-[2.25rem] bg-[#16161a] border border-white/[0.07] px-6 py-5 shadow-xl">
+            <div className="text-center mb-5 px-2">
               <h2 className="text-2xl font-bold text-white tracking-tight">{activeZikir.name}</h2>
               <p className="text-sm text-zinc-400 font-semibold mt-1 tabular-nums">
                 {activeZikir.count} / {activeZikir.target}
               </p>
             </div>
 
-            <div className="relative flex items-center justify-center">
+            <div className="relative flex items-center justify-center mb-5">
               <div
-                className={`absolute w-[216px] h-[216px] rounded-full pointer-events-none transition-all duration-300 ${
+                className={`absolute w-[204px] h-[204px] rounded-full pointer-events-none transition-all duration-300 ${
                   tapPulse
                     ? 'scale-125 opacity-0 border-2 border-[#FF9500]'
                     : 'scale-100 opacity-0 border-2 border-transparent'
                 }`}
               />
 
-              <svg className="w-[268px] h-[268px] -rotate-90">
+              <svg width={svgSize} height={svgSize} className="-rotate-90">
                 <circle
-                  cx="134"
-                  cy="134"
+                  cx={center}
+                  cy={center}
                   r={radius}
                   stroke="currentColor"
                   strokeWidth="9"
@@ -936,8 +1121,8 @@ function App() {
                   className="text-white/[0.07]"
                 />
                 <circle
-                  cx="134"
-                  cy="134"
+                  cx={center}
+                  cy={center}
                   r={radius}
                   stroke="currentColor"
                   strokeWidth="9"
@@ -957,7 +1142,7 @@ function App() {
                 onClick={handleZikirClick}
                 disabled={isZikirComplete}
                 aria-label="Zikir sayacını artır"
-                className={`absolute flex flex-col items-center justify-center w-[200px] h-[200px] rounded-full transition-all duration-150 select-none ${
+                className={`absolute flex flex-col items-center justify-center w-[190px] h-[190px] rounded-full transition-all duration-150 select-none ${
                   tapPulse ? 'scale-[0.94]' : 'scale-100'
                 } ${
                   isZikirComplete
@@ -979,11 +1164,22 @@ function App() {
                 )}
               </button>
             </div>
+
+            <button
+              onClick={(e) => resetZikir(e, activeZikir.id)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#0f0f13] border border-white/[0.07] text-xs font-semibold text-zinc-400 hover:text-white hover:border-white/20 active:scale-95 transition-all"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+              <span>Sıfırla</span>
+            </button>
           </section>
         </main>
       )}
 
-      {/* 3. KUR'AN-I KERİM (Altın Oran Merkezli & Tutarlı Başlık) */}
+      {/* 3. KUR'AN-I KERİM */}
       {activeTab === 'kuran' && (
         <main className="w-full max-w-md h-full flex flex-col gap-3">
           {kuranSection === null ? (
